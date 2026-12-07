@@ -4,6 +4,10 @@ import com.kopach.logistics.auth.entity.User;
 import com.kopach.logistics.order.dto.CreateOrderRequest;
 import com.kopach.logistics.order.dto.OrderResponse;
 import com.kopach.logistics.order.dto.UpdateOrderStatusRequest;
+import com.kopach.logistics.order.route.LocationRequest;
+import com.kopach.logistics.order.route.LocationResponse;
+import com.kopach.logistics.order.route.OrderRouteService;
+import com.kopach.logistics.order.route.RouteResponse;
 import com.kopach.logistics.order.service.OrderService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -21,9 +25,11 @@ import java.util.List;
 public class OrderController {
 
     private final OrderService orderService;
+    private final OrderRouteService routeService;
 
-    public OrderController(OrderService orderService) {
+    public OrderController(OrderService orderService, OrderRouteService routeService) {
         this.orderService = orderService;
+        this.routeService = routeService;
     }
 
     @Operation(summary = "Создать заказ (CLIENT)",
@@ -63,5 +69,24 @@ public class OrderController {
             @RequestBody @Valid UpdateOrderStatusRequest request,
             @AuthenticationPrincipal User user) {
         return ResponseEntity.ok(orderService.updateStatus(id, request.getStatus(), user.getId()));
+    }
+
+    @Operation(summary = "Прислать GPS-точку (назначенный DRIVER, заказ IN_TRANSIT)",
+            description = "Новая точка — 201, повтор той же (тот же заказ и время) — 200 с уже сохранённой. "
+                    + "Чужой заказ — 403, заказ не в пути — 409")
+    @PostMapping("/{id}/locations")
+    public ResponseEntity<LocationResponse> addLocation(
+            @PathVariable Long id,
+            @RequestBody @Valid LocationRequest request,
+            @AuthenticationPrincipal User user) {
+        OrderRouteService.AddResult result = routeService.addLocation(id, request, user.getId());
+        return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.location());
+    }
+
+    @Operation(summary = "Маршрут заказа: расстояние, время, средняя скорость (владелец-CLIENT или назначенный DRIVER)",
+            description = "Меньше двух точек — 200 с нулями")
+    @GetMapping("/{id}/route")
+    public ResponseEntity<RouteResponse> getRoute(@PathVariable Long id, @AuthenticationPrincipal User user) {
+        return ResponseEntity.ok(routeService.getRoute(id, user.getId()));
     }
 }

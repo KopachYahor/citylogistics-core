@@ -48,6 +48,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PATCH, "/api/orders/*/cancel").hasRole("CLIENT")
                         .requestMatchers(HttpMethod.GET, "/api/orders/assigned").hasRole("DRIVER")
                         .requestMatchers(HttpMethod.PATCH, "/api/orders/*/status").hasRole("DRIVER")
+                        .requestMatchers(HttpMethod.POST, "/api/orders/*/locations").hasRole("DRIVER")
+                        // Владельца и назначенного водителя проверяет OrderRouteService
+                        .requestMatchers(HttpMethod.GET, "/api/orders/*/route").hasAnyRole("CLIENT", "DRIVER")
                         .anyRequest().authenticated()
                 )
                 // Core — OAuth2 Resource Server: токены выдаёт Keycloak, core только проверяет их

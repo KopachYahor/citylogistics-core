@@ -63,6 +63,8 @@ orders:
     # Формат ISO-8601 (PT30S = 30 секунд): @Scheduled не понимает запись вида 30s
     interval: PT30S # как часто проверять
     min-age: 30s    # сколько заказ должен пролежать в NEW, чтобы его повторить
+  route:
+    max-points: 2000  # сколько точек максимум в ответе GET /api/orders/{id}/route
 
 # Transactional Outbox: события сначала пишутся в outbox_events, OutboxRelay отправляет их в Kafka
 outbox:
