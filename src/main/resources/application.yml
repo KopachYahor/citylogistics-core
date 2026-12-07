@@ -1,6 +1,11 @@
 spring:
   application:
     name: logistics-platform
+  web:
+    # Язык ответов API всегда английский: иначе Spring берёт его из заголовка Accept-Language
+    # браузера, и тексты ошибок валидации приходят по-русски ("должно быть меньше ...")
+    locale: en
+    locale-resolver: fixed
   config:
     # Локальные секреты из .env (образец: .env.example). Переменные окружения важнее
     import: optional:file:.env[.properties]
