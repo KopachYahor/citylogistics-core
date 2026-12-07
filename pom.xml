@@ -87,6 +87,14 @@
         </dependency>
 
         <!-- ============ TESTS ============ -->
+        <!-- Поддельный HTTP-сервер вместо driver-service. standalone: свои зависимости внутри,
+             поэтому не конфликтует с версиями из Spring Boot -->
+        <dependency>
+            <groupId>org.wiremock</groupId>
+            <artifactId>wiremock-standalone</artifactId>
+            <version>3.9.1</version>
+            <scope>test</scope>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
