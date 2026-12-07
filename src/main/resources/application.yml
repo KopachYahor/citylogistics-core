@@ -106,5 +106,7 @@ logging:
 services:
   driver-service:
     url: http://localhost:8082
+    connect-timeout: 2s  # сколько ждать соединения
+    read-timeout: 3s     # сколько ждать ответа на одну попытку (всего их до трёх)
     # Общий ключ с driver-service, в git не хранится
     api-key: ${INTERNAL_API_KEY}
