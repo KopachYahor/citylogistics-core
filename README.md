@@ -148,6 +148,8 @@ NEW ──▶ ACCEPTED ──▶ IN_TRANSIT ──▶ ARRIVED ──▶ DELIVERE
 | `PATCH /api/orders/{id}/cancel` | `CLIENT`, владелец | Отменить заказ (только `NEW`) |
 | `GET /api/orders/assigned` | `DRIVER` | Заказы, назначенные мне |
 | `PATCH /api/orders/{id}/status` | `DRIVER`, назначенный | Следующий статус: `{"status": "IN_TRANSIT"}` |
+| `POST /api/orders/{id}/locations` | `DRIVER`, назначенный | GPS-точка, пока заказ `IN_TRANSIT`: `lat`, `lon`, `recordedAt`. Новая — `201`, повтор той же — `200` |
+| `GET /api/orders/{id}/route` | владелец или назначенный водитель | Пройденный путь: `distanceKm`, `durationMinutes`, `avgSpeedKph`, `pointCount`, `points` |
 
 Запросы, кроме открытых, требуют заголовок `Authorization: Bearer <access token Keycloak>`.
 
@@ -157,7 +159,33 @@ NEW ──▶ ACCEPTED ──▶ IN_TRANSIT ──▶ ARRIVED ──▶ DELIVERE
 | 401 | Нет токена, токен неверный или истёк, пользователь есть в Keycloak, но не зарегистрирован в приложении |
 | 403 | Не та роль, чужой заказ |
 | 404 | Заказ не найден |
+| 409 | GPS-точка пришла, а заказ не в статусе `IN_TRANSIT` |
 | 503 | Keycloak или driver-service не ответил при регистрации |
+
+Тексты ошибок всегда на английском, какой бы язык ни просил браузер (`spring.web.locale-resolver: fixed`).
+
+### Маршрут заказа
+
+Пока заказ `IN_TRANSIT`, водитель присылает координаты, а `GET /route` считает по ним путь
+(класс `RouteCalculator`, без Spring):
+
+1. точки сортируются по `recordedAt`, точка с тем же временем, что у предыдущей, пропускается;
+2. расстояние — сумма отрезков между соседними точками по формуле гаверсинуса (радиус Земли 6371 км);
+3. средняя скорость — расстояние, делённое на время между первой и последней точкой.
+
+- **Меньше двух точек** — `200` с нулями: «ещё не ехали» — нормальное состояние, а не ошибка.
+- **Повтор точки безопасен.** `UNIQUE (order_id, recorded_at)` не даёт сохранить её дважды.
+- **Почему `Instant`, а не `LocalDateTime`.** Трекеры присылают время с разными поясами.
+  `13:06+03:00` и `10:06Z` — один и тот же момент, и `Instant` (в базе `TIMESTAMPTZ`) это
+  понимает, а `LocalDateTime` посчитал бы их разными точками.
+- **Длинный маршрут** в ответе прореживается до `orders.route.max-points` (2000) точек,
+  расстояние при этом считается по всем.
+
+```bash
+curl -X POST localhost:8080/api/orders/1/locations -H "Authorization: Bearer <токен водителя>" \
+  -H "Content-Type: application/json" -d '{"lat":53.68,"lon":23.83,"recordedAt":"2026-12-06T10:15:00Z"}'
+curl localhost:8080/api/orders/1/route -H "Authorization: Bearer <токен клиента или водителя>"
+```
 
 ## Запуск с нуля
 
@@ -284,8 +312,9 @@ curl localhost:8080/api/orders/my -H "Authorization: Bearer <token>"
 
 | Вид | Классы | Что проверяют |
 |---|---|---|
-| Unit (Mockito) | `OrderServiceTest`, `DriverAssignedListenerTest`, `OrderStatusTest`, `KeycloakJwtConverterTest`, `OrderEventPublisherTest`, `OutboxRelayTest`, `UnassignedOrderRetrySchedulerTest` | Бизнес-правила: переходы статусов, владелец и водитель заказа, обработка `driver.assigned`, роли из токена Keycloak, запись в outbox, порядок отправки, повтор назначения |
-| API (MockMvc) | `AuthControllerTest`, `OrderControllerSecurityTest`, `HealthEndpointTest` | Коды ответов, валидация, 401/403, права по ролям, регистрация через Keycloak и её откат |
+| Unit (Mockito) | `OrderServiceTest`, `DriverAssignedListenerTest`, `OrderStatusTest`, `KeycloakJwtConverterTest`, `OrderEventPublisherTest`, `OutboxRelayTest`, `UnassignedOrderRetrySchedulerTest`, `RouteCalculatorTest`, `OrderRouteServiceTest` | Бизнес-правила: переходы статусов, владелец и водитель заказа, обработка `driver.assigned`, роли из токена Keycloak, запись в outbox, порядок отправки, повтор назначения, расчёт маршрута |
+| HTTP-клиент (WireMock) | `DriverServiceClientTest`, `DriverRegistrationRetryTest` | Вызов driver-service: ключ и тело запроса, 500, 401, таймаут, повтор, откат регистрации |
+| API (MockMvc) | `AuthControllerTest`, `OrderControllerSecurityTest`, `OrderRouteControllerTest`, `HealthEndpointTest`, `OpenApiDocsTest` | Коды ответов, валидация, 401/403, права по ролям, регистрация через Keycloak и её откат |
 | Интеграционный (Testcontainers) | `OrderRepositoryTest`, `OutboxIntegrationTest` | Репозиторий на настоящей PostgreSQL; заказ и событие сохраняются и откатываются вместе, relay отправляет и помечает события |
 
 ## Ключевые решения
@@ -315,9 +344,14 @@ curl localhost:8080/api/orders/my -H "Authorization: Bearer <token>"
   Повтор безопасен: driver-service не создаёт второе назначение, а уже сделанное отправляет
   ещё раз. Настройки — `orders.assignment-retry` в `application.yml`.
 - **Компенсирующие действия при регистрации.** Порядок: Keycloak → `User` в core →
-  водитель в driver-service. Если driver-service не ответил (таймаут 2 с на соединение,
-  5 с на ответ), удаляются и `User`, и пользователь в Keycloak, клиент получает 503.
+  водитель в driver-service. Если driver-service так и не ответил, удаляются и `User`,
+  и пользователь в Keycloak, клиент получает 503.
   Это ручной откат, а не полноценная Saga (см. ограничения).
+- **Повтор вызова driver-service.** `DriverServiceClient` делает до трёх попыток с паузами
+  200 и 400 мс при 5xx и ошибках сети (таймаут ответа — 3 с на попытку). 4xx не повторяется:
+  тот же запрос получит тот же отказ. Повторять `POST` можно только потому, что driver-service
+  идемпотентен по `userId`: если первый запрос создал водителя, а ответ потерялся, повтор
+  вернёт того же водителя.
 - **Сущности наружу не отдаются.** Ответы — DTO (`OrderResponse`, `UserResponse`).
 - **Сервис-сервис по общему ключу.** driver-service отвечает на REST только с правильным
   `X-Internal-Api-Key`, ключ приходит из переменной окружения `INTERNAL_API_KEY`.
@@ -351,8 +385,10 @@ curl localhost:8080/api/orders/my -H "Authorization: Bearer <token>"
    в `NEW` публикуются каждые 30 секунд (до 50 за раз), и driver-service пишет об этом в лог.
    При нескольких экземплярах core повтор отправит каждый из них — это безопасно, но лишне.
 3. **Откат при регистрации не гарантирует согласованность.** Участников три: Keycloak, core,
-   driver-service. Если driver-service создал водителя, но ответил позже таймаута, core удалит
-   пользователя, а водитель в driver-service останется «сиротой» и будет получать заказы.
+   driver-service. Одиночный потерянный ответ закрывает повтор. Но если водитель создан, а ответ
+   не дошёл ни на одну из трёх попыток, core удалит пользователя, а водитель в driver-service
+   останется «сиротой» и будет получать заказы. Нужна была бы отмена создания или фоновая сверка.
+   В худшем случае (driver-service завис) регистрация ждёт около 10 секунд.
    Если core упадёт посреди регистрации, откат не выполнится вовсе: например, в Keycloak
    останется пользователь без `User` в core — войти он сможет, но API ответит `401`.
    Если не удастся удалить пользователя в Keycloak, это видно только в логе core.
